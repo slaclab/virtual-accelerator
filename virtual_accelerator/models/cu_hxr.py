@@ -268,6 +268,7 @@ def get_cu_inj_impact_model(
     mpi_run: str | None = None,
     command_mpi: str | None = None,
     header: dict | None = None,
+    space_charge: bool = False,
 ):
     from virtual_accelerator.impact.factory import (
         ImpactModelSpec,
@@ -287,7 +288,7 @@ def get_cu_inj_impact_model(
         mpi_run=mpi_run,
         command_mpi=command_mpi,
         header=header if header is not None else {},
-        space_charge=False,
+        space_charge=space_charge,
         stop_location=end_element,
         include_stop_element=include_end_element,
     )
