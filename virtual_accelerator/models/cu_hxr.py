@@ -63,6 +63,7 @@ def get_cu_hxr_bmad_model(
     custom_beam_path=None,
     end_mode="end",
     start_mode="beginning",
+    wakes=False,
 ):
     """
     Get the LUMEBmadModel for the CU_HXR lattice from OTR2 to END.
@@ -81,6 +82,8 @@ def get_cu_hxr_bmad_model(
         The mode for determining the end of the lattice element. Must be either "beginning" or "end". Default is "end".
     start_mode: str, optional
         The mode for determining the start of the lattice element. Must be either "beginning" or "end". Default is "beginning".
+    wakes: bool, optional
+        Whether to turn on short- and long-range wakefields in Bmad. Default is False.
 
 
     Returns
@@ -99,6 +102,7 @@ def get_cu_hxr_bmad_model(
         default_beam_relpath="bmad_set_beam2000_pg.h5",
         default_track_start="OTR2",
     )
+    wake_flag = "true" if wakes else "false"
     return build_bmad_model(
         spec=spec,
         start_element=start_element,
@@ -108,8 +112,8 @@ def get_cu_hxr_bmad_model(
         end_mode=end_mode,
         start_mode=start_mode,
         custom_tao_commands=[
-            "set bmad_com lr_wakes_on=false",
-            "set bmad_com sr_wakes_on=false",
+            f"set bmad_com lr_wakes_on={wake_flag}",
+            f"set bmad_com sr_wakes_on={wake_flag}",
         ],
         pv_name_overrides=BMAD_PV_OVERRIDES,
     )
@@ -268,6 +272,7 @@ def get_cu_inj_impact_model(
     mpi_run: str | None = None,
     command_mpi: str | None = None,
     header: dict | None = None,
+    space_charge: bool = False,
 ):
     from virtual_accelerator.impact.factory import (
         ImpactModelSpec,
@@ -287,7 +292,7 @@ def get_cu_inj_impact_model(
         mpi_run=mpi_run,
         command_mpi=command_mpi,
         header=header if header is not None else {},
-        space_charge=False,
+        space_charge=space_charge,
         stop_location=end_element,
         include_stop_element=include_end_element,
     )
