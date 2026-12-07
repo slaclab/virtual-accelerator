@@ -19,8 +19,8 @@ def test_cu_hxr_zfel_model_variables():
     for cell in HXR_CELLS:
         assert f"KAct_{cell}" in supported
         assert f"DSKAct_{cell}" in supported
-        assert f"KAct_{cell}" in supported
-        assert f"DSKAct_{cell}" in supported
+        assert f"USEG:UNDH:{cell}50:KAct" in supported
+        assert f"USEG:UNDH:{cell}50:DSKAct" in supported
 
         expected_pvs = {
             "ZFEL:POWER_MAX",
@@ -150,32 +150,46 @@ def test_machine_style_pv_write():
 
 
 def test_simulated_motion_delay(monkeypatch):
-    from types import SimpleNamespace
-    from virtual_accelerator.models import cu_hxr_zfel as va
+    from threading import Event
 
-    clock = [100.0]
-    monkeypatch.setattr(
-        va,
-        "time",
-        SimpleNamespace(monotonic=lambda: clock[0]),
-    )
-
-    model = va.ZFELPVModel(
+    model = ZFELPVModel(
         simulate_motion=True,
-        motion_t_avg=10.0,
+        motion_t_avg=1.0,
         motion_jitter=0.0,
     )
 
+    # Track autonomous motion completion.
+    motion_complete = Event()
+    original_worker = model._motion_worker
+
+    def tracked_worker(generation):
+        try:
+            original_worker(generation)
+        finally:
+            motion_complete.set()
+
+    monkeypatch.setattr(
+        model,
+        "_motion_worker",
+        tracked_worker,
+    )
+
+    # Send the first K command.
     model.set({"KAct_47": 3.48})
 
+    # Readback should remain unchanged during motion.
     assert model.get(["KAct_47"])["KAct_47"] == 3.5
     assert model.get(["ZFEL:MOTION_BUSY"])["ZFEL:MOTION_BUSY"] == 1.0
+    assert model.get(["ZFEL:MODEL_EVAL_ID"])["ZFEL:MODEL_EVAL_ID"] == 0.0
 
-    # Another write must not restart the timer.
-    clock[0] += 5.0
+    # Send another K command during motion.
     model.set({"KAct_46": 3.47})
 
-    clock[0] += 5.1
+    assert model.get(["KAct_46"])["KAct_46"] == 3.5
+
+    # Wait for autonomous completion without get/set calls.
+    assert motion_complete.wait(timeout=30.0), "Simulated motion did not complete"
+
     state = model.get(
         [
             "KAct_47",
