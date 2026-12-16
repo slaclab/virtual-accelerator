@@ -1,40 +1,7 @@
-"""Shared assembly for Cheetah-backed LUME models.
+"""Build LUMECheetahModel instances from a Cheetah lattice JSON.
 
-Symmetric with :mod:`virtual_accelerator.bmad.factory`: a frozen
-:class:`CheetahModelSpec` declares *where* a lattice's ingredients come from and
-:func:`build_cheetah_model` turns one into a ``LUMECheetahModel``, so
-lattice-specific entry points in :mod:`virtual_accelerator.models` shrink to a
-spec literal instead of re-inlining the four assembly steps (load lattice,
-resolve control names, build a simulator, instantiate action variables).
-
-Two provenance routes, because two kinds of caller need different things:
-
-- **On-disk**, like the Bmad factory: ``lattice_env_var`` + ``lattice_relpath``
-  locate the lattice under a lattice repository.
-- **Inline**: ``lattice`` takes a lattice-JSON *string* (or a live ``Segment``).
-  Nothing is read from the environment, so a caller that has serialized a model
-  can rebuild it without depending on external files -- what a self-contained
-  checkpoint needs.
-
-Control (PV) names are not supplied by this factory at all: each element's
-control name is read from its own ``metadata["alias"]`` entry in the lattice
-JSON by :func:`virtual_accelerator.cheetah.variables.get_variables_from_segment`.
-An element missing ``alias`` is skipped with a warning rather than failing the
-whole build.
-
-The spec itself is accepted in three interchangeable forms -- the dataclass, a
-plain mapping of its fields, or those fields as keyword arguments -- so a caller
-that stores the spec as JSON (no dataclass instance to pickle) or as flat
-builder kwargs can call this factory without adapting its own record format.
-
-Screen geometry
----------------
-A screen's ``shape`` axis order is not consistent between profmon tables
-(``facet2_profmon_info.yaml`` has ``[1392, 1040]``, ``cu_hxr_profmon_info.yaml``
-has ``[1040, 1392]``), so applying it blindly can transpose a screen; the
-lattice's own ``Screen.resolution`` is used instead unless
-``screen_geometry=True`` requests the profmon config's ``shape``/``pixel_size``
-explicitly, via ``profmon_config_filename``.
+Control (PV) names come from each element's ``metadata["alias"]`` in the
+lattice; elements without one are skipped with a warning.
 """
 
 import json
@@ -56,36 +23,26 @@ _REQUIRED_MODULES = ("torch", "cheetah", "lume_cheetah.model", "lume_torch.varia
 
 @dataclass(frozen=True)
 class CheetahModelSpec:
-    """Where a Cheetah model's ingredients come from.
+    """Where to load the lattice from, and optional screen geometry.
 
-    The lattice is supplied by exactly one of two routes: ``lattice`` (inline) or
-    ``lattice_env_var`` + ``lattice_relpath`` (on disk). Control (PV) names are
-    not part of the spec: each element supplies its own via
-    ``metadata["alias"]`` in the lattice JSON.
+    Give the lattice either inline (``lattice``) or on disk
+    (``lattice_env_var`` + ``lattice_relpath``).
 
     Attributes
     ----------
     feature : str
-        Human-readable name of the model, used in the missing-optional-dependency
-        error message.
+        Name of the model, used in error messages.
     lattice : str | Segment | None
-        Inline lattice: a lattice-JSON string, a path to a lattice JSON, or an
-        already-constructed Cheetah ``Segment``. A string is treated as JSON text
-        when it starts with ``{`` and as a path otherwise.
+        Lattice JSON text, a path to a lattice JSON, or a Cheetah Segment.
     lattice_env_var : str | None
-        Environment variable holding the lattice repository root (e.g.
-        ``"LCLS_LATTICE"``). Used to resolve ``lattice_relpath``.
+        Environment variable with the lattice repository root, e.g. ``"LCLS_LATTICE"``.
     lattice_relpath : str | None
-        Path of the lattice JSON relative to the lattice repository root (e.g.
-        ``"cheetah/nc_hxr.json"``).
+        Lattice JSON path relative to that root, e.g. ``"cheetah/nc_hxr.json"``.
     profmon_config_filename : str | None
-        Profmon config in ``virtual_accelerator/utils`` (e.g.
-        ``"facet2_profmon_info.yaml"``) supplying screen geometry
-        (``shape``/``pixel_size``) when ``screen_geometry=True``.
+        Profmon config in ``virtual_accelerator/utils`` with the screen geometry.
     screen_geometry : bool
-        When ``True``, initialize each screen's ``resolution`` and
-        ``pixel_size`` from the profmon config, overwriting the lattice values.
-        Off by default -- see this module's docstring on axis order.
+        Take screen resolution and pixel size from the profmon config instead of
+        the lattice.
     """
 
     feature: str = "Cheetah model"
@@ -97,25 +54,20 @@ class CheetahModelSpec:
 
 
 def _check_optional_modules(module_names, feature: str, extra: str) -> None:
-    """Validate all optional modules for a feature in a single gate check."""
+    """Raise if any optional module is missing."""
     for module_name in module_names:
         import_optional(module_name, feature=feature, extra=extra)
 
 
 def _coerce_spec(spec: "CheetahModelSpec | Mapping[str, Any]") -> CheetahModelSpec:
-    """Accept a spec as a dataclass or as a plain mapping of its fields.
-
-    The mapping form lets a caller keep a spec in JSON (no dataclass instance to
-    pickle), which is what makes a serialized model rebuildable from a
-    JSON-only record.
-    """
+    """Turn a dict into a CheetahModelSpec."""
     if isinstance(spec, CheetahModelSpec):
         return spec
     return CheetahModelSpec(**spec)
 
 
 def _lattice_root(spec: CheetahModelSpec) -> str | None:
-    """Resolve the lattice repository root from the environment, if configured."""
+    """Read the lattice repository root from the environment."""
     if spec.lattice_env_var is None:
         return None
 
@@ -129,11 +81,9 @@ def _lattice_root(spec: CheetahModelSpec) -> str | None:
 
 
 def _segment_from_lattice_json_text(lattice_json: str, dtype):
-    """Build a ``Segment`` from lattice-JSON *text*.
+    """Load a Segment from lattice JSON text.
 
-    Cheetah only loads lattices from a path, so the text is round-tripped through
-    a temporary file. Deliberately uses that public loader rather than Cheetah's
-    internal dict-level parser.
+    Cheetah only loads from a file, so write the text to a temp file first.
     """
     from cheetah.accelerator import Segment
 
@@ -147,7 +97,7 @@ def _segment_from_lattice_json_text(lattice_json: str, dtype):
 
 
 def _resolve_segment(spec: CheetahModelSpec, dtype):
-    """Load the lattice named by ``spec`` into a Cheetah ``Segment``."""
+    """Load the lattice described by ``spec`` as a Segment."""
     from cheetah.accelerator import Segment
 
     if spec.lattice is not None:
@@ -180,10 +130,10 @@ def _resolve_segment(spec: CheetahModelSpec, dtype):
 
 
 def _slice_segment(segment, start_element, end_element, start_mode, end_mode):
-    """Return the part of ``segment`` between ``start_element`` and ``end_element``.
+    """Return the part of ``segment`` from ``start_element`` to ``end_element``.
 
-    The modes mean the same as in the Bmad factory: ``start_mode="end"`` drops
-    the start element, ``end_mode="beginning"`` drops the end element.
+    ``start_mode="end"`` drops the start element, ``end_mode="beginning"`` drops
+    the end element.
     """
     if start_mode not in ("beginning", "end"):
         raise ValueError(
@@ -207,17 +157,9 @@ def _slice_segment(segment, start_element, end_element, start_mode, end_mode):
 
 
 def load_profmon_config(filename: str) -> dict[str, dict[str, Any]]:
-    """Load a profmon config shipped in ``virtual_accelerator/utils``.
+    """Load a profmon config from ``virtual_accelerator/utils`` (or an absolute path).
 
-    Parameters
-    ----------
-    filename : str
-        File name (e.g. ``"facet2_profmon_info.yaml"``), or an absolute path.
-
-    Returns
-    -------
-    dict[str, dict[str, Any]]
-        Screen element name -> ``{"name", "shape", "pixel_size"}``.
+    Returns screen element name -> ``{"name", "shape", "pixel_size"}``.
     """
     path = Path(filename)
     if not path.is_absolute():
@@ -230,28 +172,11 @@ def apply_screen_geometry(
     segment,
     profmon_config: Mapping[str, Mapping[str, Any]],
 ) -> list[str]:
-    """Initialize screen geometry in ``segment`` from a profmon config.
+    """Set screen resolution and pixel size in ``segment`` from a profmon config.
 
-    Sets each matching ``Screen``'s ``resolution`` (pixels) and ``pixel_size``
-    (converted from the config's micrometers to Cheetah's meters), overwriting
-    the lattice values, and clears the screen's cached reading so the new
-    resolution takes effect.
-
-    The config's ``shape`` axis order is not consistent across tables, so this is
-    opt-in (``CheetahModelSpec.screen_geometry``) rather than automatic.
-
-    Parameters
-    ----------
-    segment : Segment
-        Cheetah segment to mutate in place.
-    profmon_config : Mapping[str, Mapping[str, Any]]
-        Screen element name -> ``{"shape", "pixel_size"}``, ``pixel_size`` in
-        micrometers.
-
-    Returns
-    -------
-    list[str]
-        Names of the screens that were updated.
+    Overwrites the lattice values (config ``pixel_size`` is in micrometers) and
+    returns the names of the screens it updated. The ``shape`` axis order differs
+    between profmon files, so this is opt-in.
     """
     import torch
     from cheetah.accelerator import Screen
@@ -278,8 +203,7 @@ def apply_screen_geometry(
             element.pixel_size = torch.full_like(
                 element.pixel_size, float(screen["pixel_size"]) * 1e-6
             )
-        # `resolution` sizes the cached reading buffer; drop it so the next read
-        # is recomputed at the new geometry.
+        # Clear the cached reading, its size depends on the resolution.
         element.set_read_beam(None)
         updated.append(element.name)
 
@@ -300,65 +224,43 @@ def build_cheetah_model(
     end_mode: str = "end",
     **spec_fields,
 ):
-    """Build a lattice-specific ``LUMECheetahModel`` from a shared implementation.
+    """Build a LUMECheetahModel from a lattice.
 
     Parameters
     ----------
     spec : CheetahModelSpec | Mapping[str, Any], optional
-        Where the lattice comes from. A plain mapping of the dataclass's fields
-        is accepted so a spec can be stored as JSON. May be omitted in favour of
-        ``**spec_fields``.
+        A CheetahModelSpec or a dict of its fields. Alternatively pass the fields
+        as keyword arguments.
     energy : float, optional
-        Reference momentum p0c [eV/c], used only to build a placeholder incoming
-        beam when neither ``initial_beam_distribution`` nor
-        ``initial_particle_group`` is given.
+        Reference energy p0c [eV]. Used to make a one-particle placeholder beam
+        when no beam is given (GPSR replaces the beam on every forward pass, so
+        a placeholder is enough there).
     initial_beam_distribution : Beam, optional
-        Incoming beam distribution.
+        Incoming beam.
     initial_particle_group : ParticleGroup, optional
-        openPMD-beamphysics particle group, converted by the simulator.
+        Incoming beam as an openPMD-beamphysics ParticleGroup.
     element_attr_mapping : Mapping[str, Any], optional
-        Element type -> PV suffix -> variable class mapping. Defaults to the
-        package's SLAC variable configuration.
+        Element type -> PV suffix -> variable class. Defaults to the SLAC
+        variable configuration.
     dtype : torch.dtype, optional
-        Data type for the lattice elements. Defaults to Cheetah's own default.
-    start_element : str, optional
-        Name of the element where the model starts. Defaults to the first
-        element of the lattice. The incoming beam (or ``energy``) should
-        describe the beam at this element.
-    end_element : str, optional
-        Name of the element where the model ends. Defaults to the last element
-        of the lattice.
+        Data type of the lattice elements. Defaults to Cheetah's default.
+    start_element, end_element : str, optional
+        Slice the lattice between these elements. Default to the first and last.
     start_mode : str, optional
-        ``"beginning"`` (default) keeps ``start_element`` in the model;
-        ``"end"`` starts right after it.
+        ``"beginning"`` (default) keeps ``start_element``; ``"end"`` starts
+        right after it.
     end_mode : str, optional
-        ``"end"`` (default) keeps ``end_element`` in the model; ``"beginning"``
-        stops right before it.
-
-        Saving the sliced model's lattice and rebuilding from it with the same
-        arguments (as a GPSR checkpoint does) only works with the default
-        modes: the other modes remove the element the slice is cut at, so
-        the second build can't find it and raises.
+        ``"end"`` (default) keeps ``end_element``; ``"beginning"`` stops right
+        before it. Non-default modes drop the cut element, so the sliced lattice
+        can't be sliced again with the same arguments (e.g. when a GPSR
+        checkpoint rebuilds the model).
     **spec_fields
-        :class:`CheetahModelSpec` fields passed individually, in place of
-        ``spec`` -- e.g. ``build_cheetah_model(lattice=..., energy=...)``. Lets
-        a caller whose stored recipe is flat keyword arguments splat it
-        straight in (``build_cheetah_model(**config, energy=energy)``) without
-        reshaping the record. An unrecognized field
-        raises ``TypeError``.
+        CheetahModelSpec fields as keyword arguments, in place of ``spec``.
 
     Returns
     -------
     LUMECheetahModel
-        Model wired to action variables for every supported element.
-
-    Notes
-    -----
-    The incoming beam is optional because the beam is not always the caller's
-    input: a reconstruction fits a *trainable* beam through this model and
-    replaces the distribution on every forward pass, so it only needs the
-    lattice to build. Passing ``energy`` alone yields a single-particle
-    placeholder at that reference momentum.
+        Model with action variables for every supported element.
     """
     if spec_fields:
         if spec is not None:
@@ -435,18 +337,14 @@ def build_cheetah_model(
 
 
 def build_cheetah_model_from_json(path: str, **kwargs):
-    """Build a model from a JSON file holding :class:`CheetahModelSpec` fields.
-
-    Convenience for the inline route: the JSON object's keys are the spec's field
-    names, so a lattice can be checked in as data rather than as a Python entry
-    point.
+    """Build a model from a JSON file of CheetahModelSpec fields.
 
     Parameters
     ----------
     path : str
-        Path to a JSON object of ``CheetahModelSpec`` fields.
+        Path to the JSON file.
     **kwargs
-        Forwarded to :func:`build_cheetah_model`.
+        Passed to :func:`build_cheetah_model`.
     """
     with open(path) as f:
         return build_cheetah_model(json.load(f), **kwargs)
