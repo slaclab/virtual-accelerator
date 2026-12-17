@@ -60,6 +60,7 @@ surrogate = [
     "distgen",
     "facet2-inj-ml-model @ git+https://github.com/slaclab/facet2_inj_ml_model",
     "lcls-cu-inj-model @ git+https://github.com/slaclab/lcls_cu_injector_ml_model.git",
+    "slac-surrogate-models[lcls_fel_genesis] @ git+https://github.com/slaclab/slac-surrogate-models@360bb0fc2149ef3575cabbaae81c20fda3548a38",
 ]
 all = [
     "torch",
@@ -71,6 +72,7 @@ all = [
     "distgen",
     "facet2-inj-ml-model @ git+https://github.com/slaclab/facet2_inj_ml_model",
     "lcls-cu-inj-model @ git+https://github.com/slaclab/lcls_cu_injector_ml_model.git",
+    "slac-surrogate-models[lcls_fel_genesis] @ git+https://github.com/slaclab/slac-surrogate-models@360bb0fc2149ef3575cabbaae81c20fda3548a38",
     "zfel @ git+https://github.com/slaclab/zfel.git",
 ]
 dev = [

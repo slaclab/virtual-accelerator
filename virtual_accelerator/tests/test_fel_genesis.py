@@ -1,9 +1,10 @@
-import os
-
 import numpy as np
 import pytest
 
-from virtual_accelerator.tests.dependency_profiles import HAS_SURROGATE_RUNTIME_DEPS
+from virtual_accelerator.tests.dependency_profiles import (
+    HAS_FEL_GENESIS_DEPS,
+    HAS_SURROGATE_RUNTIME_DEPS,
+)
 
 pytestmark = [
     pytest.mark.requires_surrogate,
@@ -12,10 +13,9 @@ pytestmark = [
 if HAS_SURROGATE_RUNTIME_DEPS:
     from beamphysics import ParticleGroup
 
-    from virtual_accelerator.surrogates.fel_ensemble import (
+    from virtual_accelerator.surrogates.fel_genesis import (
         BEAM_INPUTS,
-        FEL_MODEL_ENV_VAR,
-        FELEnsembleSurrogate,
+        FELGenesisSurrogate,
         beam_to_fel_inputs,
     )
 else:
@@ -23,8 +23,6 @@ else:
         "requires surrogate optional dependencies: pip install virtual-accelerator[surrogate]",
         allow_module_level=True,
     )
-
-HAS_FEL_MODEL = bool(os.environ.get(FEL_MODEL_ENV_VAR))
 
 
 def gaussian_beam(n: int = 5000, energy: float = 8e9, seed: int = 0) -> ParticleGroup:
@@ -65,21 +63,32 @@ def test_beam_to_fel_inputs_sparse_beam_is_nan():
     assert all(np.isnan(v) for v in inputs.values())
 
 
-@pytest.mark.skipif(not HAS_FEL_MODEL, reason=f"requires {FEL_MODEL_ENV_VAR}")
-def test_fel_ensemble_surrogate():
-    model = FELEnsembleSurrogate()
+@pytest.mark.skipif(
+    not HAS_FEL_GENESIS_DEPS,
+    reason="requires slac-surrogate-models[lcls_fel_genesis]",
+)
+def test_fel_genesis_surrogate():
+    model = FELGenesisSurrogate()
 
     # outputs are NaN until a beam arrives
     assert np.isnan(model.get_value("fel_energy"))
 
     model.initial_particles = gaussian_beam()
-    before = model.get(["fel_energy", "fel_energy_std", "fel_alphax"])
+    before = model.get(["fel_energy", "fel_peak_energy", "fel_alphax"])
     assert all(np.isfinite(v) for v in before.values())
 
-    # the undulator knobs change the prediction
-    model.set({"fel_taper": 0.05})
-    assert model.get_value("fel_taper") == 0.05
-    assert model.get_value("fel_energy") != before["fel_energy"]
+    # The stage reports what the surrogate predicts for the beam quantities it derived
+    # plus the undulator knobs. Checked for two tapers rather than asserting the energy
+    # moves, since a synthetic beam far outside the training range can saturate it.
+    for taper in (0.0, 0.05):
+        model.set({"fel_taper": taper})
+        assert model.get_value("fel_taper") == taper
+        inputs = {
+            name: model.get_value("fel_" + name)
+            for name in (*BEAM_INPUTS, "taper", "ustart")
+        }
+        expected = model.model.evaluate(inputs)["energy"]
+        assert model.get_value("fel_energy") == pytest.approx(float(expected))
 
     model.reset()
     assert model.get_value("fel_taper") == 0.0

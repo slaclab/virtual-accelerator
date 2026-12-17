@@ -172,7 +172,7 @@ def get_cu_hxr_staged_model(n_particles: int = 1000, **kwargs) -> StagedModel:
 # matching_solutions/matched_quads_OTR2.json and matched_quads_HXR14BEG.json): QE01-QE04
 # matched at OTR2 and the LTU quads matched into the undulator, both with Xopt. With the
 # lattice design values the beam reaches HXR14BEG at over 10 um normalized emittance, far
-# outside what the FEL surrogate ensemble was trained on.
+# outside what the FEL surrogate was trained on.
 S2E_MATCHED_QUADS = {
     "QUAD:IN20:425:BCTRL": -1.8166772665,
     "QUAD:IN20:441:BCTRL": 4.1631458578,
@@ -214,21 +214,20 @@ def get_fast_cu_hxr_s2e_model(
     n_particles: int = 1000,
     end_element: str = "HXR14BEG",
     wakes: bool = True,
-    fel_model_dir: str | None = None,
     matched_quads: dict[str, float] | None = S2E_MATCHED_QUADS,
     dump_elements: tuple[str, ...] = S2E_DUMP_ELEMENTS,
     **kwargs,
 ) -> StagedModel:
     """
     Fast start-to-end test model: injector surrogate, Bmad to the undulator entrance, FEL
-    surrogate ensemble.
+    Genesis surrogate.
 
     The cheapest stand-in for the Impact-T + Bmad + Genesis4 chain in the start-to-end
-    example notebook: the surrogate replaces Impact-T and the ensemble replaces Genesis4.
+    example notebook: one surrogate replaces Impact-T and another replaces Genesis4.
     Each evaluate tracks the beam through the linac with wakes on, then predicts FEL output
     from the beam at `end_element`. See `get_cu_hxr_s2e_model` for the Impact-T version,
     which gives a realistic bunch at the undulator; the surrogate beam does not compress
-    like the Impact-T one and lands outside the ensemble's training range.
+    like the Impact-T one and lands outside the FEL surrogate's training range.
 
     Parameters
     ----------
@@ -240,9 +239,6 @@ def get_fast_cu_hxr_s2e_model(
     wakes: bool
         Short- and long-range wakefields in the Bmad stage. Default is on, as in the
         notebook.
-    fel_model_dir: str, optional
-        Directory holding the ensemble's FEL_model_*.yml. Defaults to
-        $FEL_LUME_MODEL/lume_torch_ensemble/model.
     matched_quads: dict, optional
         Quad settings made the model's defaults. Default is `S2E_MATCHED_QUADS` from the
         notebook; None keeps the lattice design values.
@@ -255,9 +251,9 @@ def get_fast_cu_hxr_s2e_model(
     Returns
     -------
     StagedModel
-        Injector surrogate, Bmad and FEL ensemble stages, in that order.
+        Injector surrogate, Bmad and FEL surrogate stages, in that order.
     """
-    from virtual_accelerator.surrogates.fel_ensemble import FELEnsembleSurrogate
+    from virtual_accelerator.surrogates.fel_genesis import FELGenesisSurrogate
 
     injector_surrogate = get_cu_hxr_injector_surrogate_model(n_particles=n_particles)
     cu_hxr_bmad_model = get_cu_hxr_bmad_model(
@@ -268,7 +264,7 @@ def get_fast_cu_hxr_s2e_model(
         extra_dump_locations=[*dump_elements, end_element],
         **kwargs,
     )
-    fel_model = FELEnsembleSurrogate(model_dir=fel_model_dir)
+    fel_model = FELGenesisSurrogate()
 
     staged_model = StagedModel([injector_surrogate, cu_hxr_bmad_model, fel_model])
     if matched_quads:
@@ -280,7 +276,6 @@ def get_cu_hxr_s2e_model(
     n_particles: int = 1000,
     end_element: str = "HXR14BEG",
     wakes: bool = True,
-    fel_model_dir: str | None = None,
     matched_quads: dict[str, float] | None = S2E_MATCHED_QUADS,
     dump_elements: tuple[str, ...] = S2E_DUMP_ELEMENTS,
     handoff_element: str = "YAG03",
@@ -293,9 +288,9 @@ def get_cu_hxr_s2e_model(
 ) -> StagedModel:
     """
     Start-to-end test model: Impact-T injector, Bmad to the undulator entrance, FEL
-    surrogate ensemble.
+    Genesis surrogate.
 
-    The chain from the start-to-end example notebook with the ensemble in place of
+    The chain from the start-to-end example notebook with the surrogate in place of
     Genesis4. Impact-T runs from the cathode to `handoff_element` on every evaluate, so
     this is about a minute per evaluate rather than seconds; `get_fast_cu_hxr_s2e_model` swaps the
     injector for the surrogate.
@@ -310,9 +305,6 @@ def get_cu_hxr_s2e_model(
     wakes: bool
         Short- and long-range wakefields in the Bmad stage. Default is on, as in the
         notebook.
-    fel_model_dir: str, optional
-        Directory holding the ensemble's FEL_model_*.yml. Defaults to
-        $FEL_LUME_MODEL/lume_torch_ensemble/model.
     matched_quads: dict, optional
         Quad settings made the model's defaults. Default is `S2E_MATCHED_QUADS` from the
         notebook; None keeps the lattice design values.
@@ -337,9 +329,9 @@ def get_cu_hxr_s2e_model(
     Returns
     -------
     StagedModel
-        Impact-T, Bmad and FEL ensemble stages, in that order.
+        Impact-T, Bmad and FEL surrogate stages, in that order.
     """
-    from virtual_accelerator.surrogates.fel_ensemble import FELEnsembleSurrogate
+    from virtual_accelerator.surrogates.fel_genesis import FELGenesisSurrogate
 
     impact_model = get_cu_inj_impact_model(
         n_particles=n_particles,
@@ -359,7 +351,7 @@ def get_cu_hxr_s2e_model(
         extra_dump_locations=[*dump_elements, end_element],
         **kwargs,
     )
-    fel_model = FELEnsembleSurrogate(model_dir=fel_model_dir)
+    fel_model = FELGenesisSurrogate()
 
     staged_model = StagedModel([impact_model, cu_hxr_bmad_model, fel_model])
     if matched_quads:
