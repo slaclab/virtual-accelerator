@@ -309,10 +309,15 @@ class KlystronStatVariable(BmadScalarVariable, WritableActionMixin):
 
     Values other than 1.0 (e.g. 0.0, 4.0 for bypassed/standby beamcodes) are
     treated as "off" and set the overlay's IN_USE to 0.
+
+    No default_value: the design state is whatever IN_USE the lattice sets for each
+    overlay, so a client that applies defaults should read the current value instead. A
+    fixed default of 0.0 switched off every klystron when the lume-model-api baseline was
+    written back.
     """
 
     read_only: bool = False
-    default_value: float = 0.0
+    default_value: float | None = None
     description: str = "Klystron on/off status"
 
     def _get(self, simulator: Tao) -> Any:
