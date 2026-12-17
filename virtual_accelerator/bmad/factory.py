@@ -45,6 +45,7 @@ def build_bmad_model(
     pv_name_overrides: dict[str, dict[str, str]] | None = None,
     end_mode: str = "end",
     start_mode: str = "beginning",
+    extra_dump_locations: list[str] | None = None,
 ):
     """
 
@@ -74,6 +75,9 @@ def build_bmad_model(
         Mode for determining the end of the lattice slice, by default "end".
     start_mode : str, optional
         Mode for determining the start of the lattice slice, by default "beginning".
+    extra_dump_locations : list[str] | None, optional
+        Elements besides the screens at which the tracked beam is saved and published as
+        ``<element>_beam``, by default None.
 
 
     """
@@ -157,10 +161,14 @@ def build_bmad_model(
     )
 
     # create LUMEBmadModel with the Tao instance, variables, and active screens for beam dumping
+    dump_locations = list(active_screens)
+    for element in extra_dump_locations or []:
+        if element not in dump_locations:
+            dump_locations.append(element)
     model = LUMEBmadModel(
         tao=tao,
         action_variables=variables,
-        dump_locations=list(active_screens),
+        dump_locations=dump_locations,
     )
 
     # if tracking is enabled, set up the beam in the model based on the provided custom beam path or default beam path in the spec

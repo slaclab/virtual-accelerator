@@ -6,6 +6,7 @@ from pathlib import Path
 import yaml
 from dataclasses import dataclass, field
 
+from impact.model.config import VariableMappingConfig
 from impact.model.distgen.distgen_impact_model import LUMEDistgenImpactModel
 from virtual_accelerator.impact.actions import ImpactGroupVariable
 from virtual_accelerator.utils.variables import (
@@ -211,8 +212,14 @@ def build_impact_model(spec: ImpactModelSpec):
     # set the parameters of the distgen model
     distgen["n_particle"] = spec.n_particles
 
-    # create the LUMEDistgenImpactModel from the distgen and impact objects
-    model = LUMEDistgenImpactModel.from_objects(distgen, impact)
+    # create the LUMEDistgenImpactModel from the distgen and impact objects. Header keys
+    # (Np, Nx, Dt, Flag*, ...) are solver settings, not controls, and are set through the
+    # spec above. Left as writable variables, a client that writes every input back (such
+    # as lume-model-api's baseline) hands Impact-T floats for integer fields and the run
+    # fails to parse ImpactT.in.
+    model = LUMEDistgenImpactModel.from_objects(
+        distgen, impact, impact_config=VariableMappingConfig(header=None)
+    )
 
     # get the screen configuration dictionary from the profmon config file
     config_path = Path(__file__).parent / ".." / "utils" / spec.profmon_config_filename
