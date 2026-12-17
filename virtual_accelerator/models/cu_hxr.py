@@ -3,6 +3,8 @@ import os
 
 from lume.staged_model import StagedModel
 
+from virtual_accelerator.models.staged import SelectiveStagedModel
+
 IMPACT_GROUP_PV_MAPPING = {
     "group:L0A_phase": {"pv": "ACCL:IN20:300:L0A_PDES", "element": "L0A_entrance"},
     "group:L0B_phase": {"pv": "ACCL:IN20:400:L0B_PDES", "element": "L0B_entrance"},
@@ -65,6 +67,7 @@ def get_cu_hxr_bmad_model(
     start_mode="beginning",
     wakes=False,
     extra_dump_locations=None,
+    comb_ds_save=None,
 ):
     """
     Get the LUMEBmadModel for the CU_HXR lattice from OTR2 to END.
@@ -88,6 +91,9 @@ def get_cu_hxr_bmad_model(
     extra_dump_locations: list[str], optional
         Elements besides the screens at which the tracked beam is published as
         ``<element>_beam``. Default is None.
+    comb_ds_save: float, optional
+        Spacing in metres of the tracked-beam statistics along s. Default is None,
+        lume-bmad's 0.1 m.
 
 
     Returns
@@ -121,6 +127,7 @@ def get_cu_hxr_bmad_model(
         ],
         pv_name_overrides=BMAD_PV_OVERRIDES,
         extra_dump_locations=extra_dump_locations,
+        comb_ds_save=comb_ds_save,
     )
 
 
@@ -216,6 +223,7 @@ def get_fast_cu_hxr_s2e_model(
     wakes: bool = True,
     matched_quads: dict[str, float] | None = S2E_MATCHED_QUADS,
     dump_elements: tuple[str, ...] = S2E_DUMP_ELEMENTS,
+    comb_ds_save: float = 1.0,
     **kwargs,
 ) -> StagedModel:
     """
@@ -245,13 +253,17 @@ def get_fast_cu_hxr_s2e_model(
     dump_elements: tuple[str, ...], optional
         Elements where the tracked beam is published as ``<element>_beam``, besides the
         screens and `end_element`. Default is the start of the undulator hall.
+    comb_ds_save: float, optional
+        Spacing of the tracked-beam statistics along s. Default is 1 m, which halves
+        the Bmad tracking time against lume-bmad's 0.1 m and still gives ~1500 points.
     **kwargs:
         Keyword arguments passed to the Bmad stage.
 
     Returns
     -------
     StagedModel
-        Injector surrogate, Bmad and FEL surrogate stages, in that order.
+        Injector surrogate, Bmad and FEL surrogate stages, in that order, as a
+        `SelectiveStagedModel` so a set() only re-runs the stages it touches.
     """
     from virtual_accelerator.surrogates.fel_genesis import FELGenesisSurrogate
 
@@ -262,11 +274,14 @@ def get_fast_cu_hxr_s2e_model(
         track_beam=True,
         wakes=wakes,
         extra_dump_locations=[*dump_elements, end_element],
+        comb_ds_save=comb_ds_save,
         **kwargs,
     )
     fel_model = FELGenesisSurrogate()
 
-    staged_model = StagedModel([injector_surrogate, cu_hxr_bmad_model, fel_model])
+    staged_model = SelectiveStagedModel(
+        [injector_surrogate, cu_hxr_bmad_model, fel_model]
+    )
     if matched_quads:
         _set_stage_defaults(staged_model, matched_quads)
     return staged_model
@@ -278,6 +293,7 @@ def get_cu_hxr_s2e_model(
     wakes: bool = True,
     matched_quads: dict[str, float] | None = S2E_MATCHED_QUADS,
     dump_elements: tuple[str, ...] = S2E_DUMP_ELEMENTS,
+    comb_ds_save: float = 1.0,
     handoff_element: str = "YAG03",
     space_charge: bool = True,
     numprocs: int = 1,
@@ -311,6 +327,9 @@ def get_cu_hxr_s2e_model(
     dump_elements: tuple[str, ...], optional
         Elements where the tracked beam is published as ``<element>_beam``, besides the
         screens and `end_element`. Default is the start of the undulator hall.
+    comb_ds_save: float, optional
+        Spacing of the tracked-beam statistics along s. Default is 1 m, which halves
+        the Bmad tracking time against lume-bmad's 0.1 m and still gives ~1500 points.
     handoff_element: str
         Last element of the Impact-T stage. The Bmad stage starts at the element after it.
     space_charge: bool
@@ -329,7 +348,8 @@ def get_cu_hxr_s2e_model(
     Returns
     -------
     StagedModel
-        Impact-T, Bmad and FEL surrogate stages, in that order.
+        Impact-T, Bmad and FEL surrogate stages, in that order, as a
+        `SelectiveStagedModel` so a set() only re-runs the stages it touches.
     """
     from virtual_accelerator.surrogates.fel_genesis import FELGenesisSurrogate
 
@@ -349,11 +369,12 @@ def get_cu_hxr_s2e_model(
         track_beam=True,
         wakes=wakes,
         extra_dump_locations=[*dump_elements, end_element],
+        comb_ds_save=comb_ds_save,
         **kwargs,
     )
     fel_model = FELGenesisSurrogate()
 
-    staged_model = StagedModel([impact_model, cu_hxr_bmad_model, fel_model])
+    staged_model = SelectiveStagedModel([impact_model, cu_hxr_bmad_model, fel_model])
     if matched_quads:
         _set_stage_defaults(staged_model, matched_quads)
     return staged_model

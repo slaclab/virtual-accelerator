@@ -46,6 +46,7 @@ def build_bmad_model(
     end_mode: str = "end",
     start_mode: str = "beginning",
     extra_dump_locations: list[str] | None = None,
+    comb_ds_save: float | None = None,
 ):
     """
 
@@ -78,6 +79,10 @@ def build_bmad_model(
     extra_dump_locations : list[str] | None, optional
         Elements besides the screens at which the tracked beam is saved and published as
         ``<element>_beam``, by default None.
+    comb_ds_save : float | None, optional
+        Spacing in metres of the tracked-beam statistics along s (``comb:*``). None keeps
+        lume-bmad's default of 0.1 m. Coarser spacing makes tracking cheaper: at 1 m a
+        1.5 km line tracks in about half the time.
 
 
     """
@@ -169,6 +174,7 @@ def build_bmad_model(
         tao=tao,
         action_variables=variables,
         dump_locations=dump_locations,
+        **({} if comb_ds_save is None else {"comb_ds_save": comb_ds_save}),
     )
 
     # if tracking is enabled, set up the beam in the model based on the provided custom beam path or default beam path in the spec
