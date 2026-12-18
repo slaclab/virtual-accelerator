@@ -1,8 +1,6 @@
 from typing import Any
 
 import time
-import threading
-import logging
 
 import numpy as np
 
@@ -29,7 +27,6 @@ class ZFELPVModel(LUMEModel):
         simulate_motion=False,
         motion_t_avg=30.0,
         motion_jitter=0.2,
-        auto_refresh=False,
     ):
         if motion_t_avg < 0:
             raise ValueError("motion_t_avg must be nonnegative")
@@ -39,15 +36,8 @@ class ZFELPVModel(LUMEModel):
         self.simulate_motion = simulate_motion
         self.motion_t_avg = float(motion_t_avg)
         self.motion_jitter = float(motion_jitter)
-        self.auto_refresh = auto_refresh
 
         self._rng = np.random.default_rng()
-        self._pending_controls = None
-        self._motion_deadline = None
-
-        self._motion_lock = threading.Lock()
-        self._motion_generation = 0
-
         self._backend = ZFELBackend()
 
         backend_state = self._backend.get(
@@ -273,97 +263,12 @@ class ZFELPVModel(LUMEModel):
         return super().get(names)
 
     def _get(self, names):
-        with self._motion_lock:
-            return {
-                name: self._state[self._pv_aliases.get(name, name)] for name in names
-            }
-
-    def _publish_motion_state(self):
-        """Trigger publication of the completed motion state."""
-
-        if not self.auto_refresh:
-            return
-
-        from p4p.client.thread import Context
-
-        ctx = None
-
-        try:
-            ctx = Context(
-                "pva",
-                conf={
-                    "EPICS_PVA_ADDR_LIST": "127.0.0.1",
-                    "EPICS_PVA_AUTO_ADDR_LIST": "NO",
-                },
-                useenv=False,
-            )
-
-            ctx.put("ZFEL:REFRESH", 1.0, timeout=5.0)
-
-            print(
-                "VA: EPICS refresh requested",
-                flush=True,
-            )
-
-        except Exception:
-            logging.getLogger(__name__).exception("VA: EPICS refresh failed")
-
-        finally:
-            if ctx is not None:
-                ctx.close()
-
-    def _motion_worker(self, generation):
-        """Simulate magnet motion and update readbacks after settling."""
-
-        while True:
-            with self._motion_lock:
-                if generation != self._motion_generation:
-                    return
-
-                if self._motion_deadline is None:
-                    return
-
-                remaining = self._motion_deadline - time.monotonic()
-
-                if remaining <= 0:
-                    try:
-                        self._backend.set(self._pending_controls)
-                        self._sync_from_backend(include_controls=True)
-
-                    except Exception:
-                        logging.getLogger(__name__).exception(
-                            "VA: Motion completion failed"
-                        )
-                        self._pending_controls = None
-                        self._motion_deadline = None
-                        return
-
-                    self._state["model_eval_id"] += 1.0
-                    self._state["motion_busy"] = 0.0
-
-                    self._pending_controls = None
-                    self._motion_deadline = None
-
-                    print(
-                        "VA: Simulated motion complete",
-                        flush=True,
-                    )
-
-                    break
-
-            time.sleep(remaining)
-
-        self._publish_motion_state()
+        return {name: self._state[self._pv_aliases.get(name, name)] for name in names}
 
     def _set(self, values: dict[str, Any]) -> None:
-        """Handle incoming magnet commands."""
+        """Update undulator controls and evaluate ZFEL."""
 
-        with self._motion_lock:
-            self._stage_controls(values)
-
-    def _stage_controls(self, values: dict[str, Any]) -> None:
-        """Stage K changes and initiate simulated motion."""
-        # Remove refresh commands before processing K changes.
+        # Retain compatibility with existing refresh commands.
         values = {
             name: value
             for name, value in values.items()
@@ -373,19 +278,15 @@ class ZFELPVModel(LUMEModel):
         if not values:
             return
 
-        # Keep the existing KAct/DSKAct processing below unchanged.
-        if self._pending_controls is not None:
-            kact = self._pending_controls["KAct"].copy()
-            dskact = self._pending_controls["DSKAct"].copy()
-        else:
-            kact = np.asarray(
-                [self._state[f"KAct_{cell}"] for cell in HXR_CELLS],
-                dtype=float,
-            )
-            dskact = np.asarray(
-                [self._state[f"DSKAct_{cell}"] for cell in HXR_CELLS],
-                dtype=float,
-            )
+        kact = np.asarray(
+            [self._state[f"KAct_{cell}"] for cell in HXR_CELLS],
+            dtype=float,
+        )
+
+        dskact = np.asarray(
+            [self._state[f"DSKAct_{cell}"] for cell in HXR_CELLS],
+            dtype=float,
+        )
 
         cell_indices = {cell: index for index, cell in enumerate(HXR_CELLS)}
 
@@ -408,40 +309,28 @@ class ZFELPVModel(LUMEModel):
             "DSKAct": dskact,
         }
 
-        if self.simulate_motion:
-            self._pending_controls = controls
+        try:
+            if self.simulate_motion:
+                self._state["motion_busy"] = 1.0
 
-            start_worker = self._motion_deadline is None
-
-            delay = self.motion_t_avg * self._rng.uniform(
-                1.0 - self.motion_jitter,
-                1.0 + self.motion_jitter,
-            )
-
-            self._motion_deadline = time.monotonic() + delay
-            self._state["motion_busy"] = 1.0
-
-            if start_worker:
-                self._motion_generation += 1
-
-                worker = threading.Thread(
-                    target=self._motion_worker,
-                    args=(self._motion_generation,),
-                    daemon=True,
+                delay = self.motion_t_avg * self._rng.uniform(
+                    1.0 - self.motion_jitter,
+                    1.0 + self.motion_jitter,
                 )
 
-                worker.start()
-
                 print(
-                    f"VA: Motion started, initial delay = {delay:.1f} s",
+                    f"VA: Simulated motion time = {delay:.1f} s",
                     flush=True,
                 )
 
-            return
+                time.sleep(delay)
 
-        self._backend.set(controls)
-        self._sync_from_backend(include_controls=True)
-        self._state["model_eval_id"] += 1.0
+            self._backend.set(controls)
+            self._sync_from_backend(include_controls=True)
+            self._state["model_eval_id"] += 1.0
+
+        finally:
+            self._state["motion_busy"] = 0.0
 
     def _sync_from_backend(
         self,
@@ -488,14 +377,9 @@ class ZFELPVModel(LUMEModel):
         self._state["pulse_intensity_std_relative"] = 0.0
 
     def reset(self) -> None:
-        with self._motion_lock:
-            self._motion_generation += 1
-            self._pending_controls = None
-            self._motion_deadline = None
-            self._state["motion_busy"] = 0.0
-
-            self._backend.reset()
-            self._sync_from_backend(include_controls=True)
+        self._state["motion_busy"] = 0.0
+        self._backend.reset()
+        self._sync_from_backend(include_controls=True)
 
 
 def get_cu_hxr_zfel_model() -> ZFELPVModel:
@@ -506,5 +390,4 @@ def get_cu_hxr_zfel_model() -> ZFELPVModel:
         simulate_motion=True,
         motion_t_avg=10.0,
         motion_jitter=0.2,
-        auto_refresh=True,
     )

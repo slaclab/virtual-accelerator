@@ -150,45 +150,51 @@ def test_machine_style_pv_write():
 
 
 def test_simulated_motion_delay(monkeypatch):
-    from threading import Event
+    from types import SimpleNamespace
+    from virtual_accelerator.models import cu_hxr_zfel as va
 
     model = ZFELPVModel(
         simulate_motion=True,
-        motion_t_avg=1.0,
+        motion_t_avg=10.0,
         motion_jitter=0.0,
     )
 
-    # Track autonomous motion completion.
-    motion_complete = Event()
-    original_worker = model._motion_worker
+    delays = []
 
-    def tracked_worker(generation):
-        try:
-            original_worker(generation)
-        finally:
-            motion_complete.set()
+    def fake_sleep(delay):
+        delays.append(delay)
+
+        # Verify that readbacks remain unchanged during motion.
+        state = model.get(
+            [
+                "KAct_47",
+                "KAct_46",
+                "ZFEL:MOTION_BUSY",
+                "ZFEL:MODEL_EVAL_ID",
+            ]
+        )
+
+        assert state["KAct_47"] == 3.5
+        assert state["KAct_46"] == 3.5
+        assert state["ZFEL:MOTION_BUSY"] == 1.0
+        assert state["ZFEL:MODEL_EVAL_ID"] == 0.0
 
     monkeypatch.setattr(
-        model,
-        "_motion_worker",
-        tracked_worker,
+        va,
+        "time",
+        SimpleNamespace(sleep=fake_sleep),
     )
 
-    # Send the first K command.
-    model.set({"KAct_47": 3.48})
+    # Submit multiple K commands in one model update.
+    model.set(
+        {
+            "KAct_47": 3.48,
+            "KAct_46": 3.47,
+        }
+    )
 
-    # Readback should remain unchanged during motion.
-    assert model.get(["KAct_47"])["KAct_47"] == 3.5
-    assert model.get(["ZFEL:MOTION_BUSY"])["ZFEL:MOTION_BUSY"] == 1.0
-    assert model.get(["ZFEL:MODEL_EVAL_ID"])["ZFEL:MODEL_EVAL_ID"] == 0.0
-
-    # Send another K command during motion.
-    model.set({"KAct_46": 3.47})
-
-    assert model.get(["KAct_46"])["KAct_46"] == 3.5
-
-    # Wait for autonomous completion without get/set calls.
-    assert motion_complete.wait(timeout=30.0), "Simulated motion did not complete"
+    # Verify that only one simulated delay occurred.
+    assert delays == [10.0]
 
     state = model.get(
         [
@@ -196,6 +202,7 @@ def test_simulated_motion_delay(monkeypatch):
             "KAct_46",
             "ZFEL:MOTION_BUSY",
             "ZFEL:MODEL_EVAL_ID",
+            "ZFEL:PULSE_ENERGY",
         ]
     )
 
@@ -203,3 +210,4 @@ def test_simulated_motion_delay(monkeypatch):
     assert np.isclose(state["KAct_46"], 3.47)
     assert state["ZFEL:MOTION_BUSY"] == 0.0
     assert state["ZFEL:MODEL_EVAL_ID"] == 1.0
+    assert state["ZFEL:PULSE_ENERGY"] > 0.0
