@@ -19,8 +19,8 @@ def test_cu_hxr_zfel_model_variables():
     for cell in HXR_CELLS:
         assert f"KAct_{cell}" in supported
         assert f"DSKAct_{cell}" in supported
-        assert f"KAct_{cell}" in supported
-        assert f"DSKAct_{cell}" in supported
+        assert f"USEG:UNDH:{cell}50:KAct" in supported
+        assert f"USEG:UNDH:{cell}50:DSKAct" in supported
 
         expected_pvs = {
             "ZFEL:POWER_MAX",
@@ -153,35 +153,56 @@ def test_simulated_motion_delay(monkeypatch):
     from types import SimpleNamespace
     from virtual_accelerator.models import cu_hxr_zfel as va
 
-    clock = [100.0]
-    monkeypatch.setattr(
-        va,
-        "time",
-        SimpleNamespace(monotonic=lambda: clock[0]),
-    )
-
-    model = va.ZFELPVModel(
+    model = ZFELPVModel(
         simulate_motion=True,
         motion_t_avg=10.0,
         motion_jitter=0.0,
     )
 
-    model.set({"KAct_47": 3.48})
+    delays = []
 
-    assert model.get(["KAct_47"])["KAct_47"] == 3.5
-    assert model.get(["ZFEL:MOTION_BUSY"])["ZFEL:MOTION_BUSY"] == 1.0
+    def fake_sleep(delay):
+        delays.append(delay)
 
-    # Another write must not restart the timer.
-    clock[0] += 5.0
-    model.set({"KAct_46": 3.47})
+        # Verify that readbacks remain unchanged during motion.
+        state = model.get(
+            [
+                "KAct_47",
+                "KAct_46",
+                "ZFEL:MOTION_BUSY",
+                "ZFEL:MODEL_EVAL_ID",
+            ]
+        )
 
-    clock[0] += 5.1
+        assert state["KAct_47"] == 3.5
+        assert state["KAct_46"] == 3.5
+        assert state["ZFEL:MOTION_BUSY"] == 1.0
+        assert state["ZFEL:MODEL_EVAL_ID"] == 0.0
+
+    monkeypatch.setattr(
+        va,
+        "time",
+        SimpleNamespace(sleep=fake_sleep),
+    )
+
+    # Submit multiple K commands in one model update.
+    model.set(
+        {
+            "KAct_47": 3.48,
+            "KAct_46": 3.47,
+        }
+    )
+
+    # Verify that only one simulated delay occurred.
+    assert delays == [10.0]
+
     state = model.get(
         [
             "KAct_47",
             "KAct_46",
             "ZFEL:MOTION_BUSY",
             "ZFEL:MODEL_EVAL_ID",
+            "ZFEL:PULSE_ENERGY",
         ]
     )
 
@@ -189,3 +210,4 @@ def test_simulated_motion_delay(monkeypatch):
     assert np.isclose(state["KAct_46"], 3.47)
     assert state["ZFEL:MOTION_BUSY"] == 0.0
     assert state["ZFEL:MODEL_EVAL_ID"] == 1.0
+    assert state["ZFEL:PULSE_ENERGY"] > 0.0

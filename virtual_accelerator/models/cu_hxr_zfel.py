@@ -38,9 +38,6 @@ class ZFELPVModel(LUMEModel):
         self.motion_jitter = float(motion_jitter)
 
         self._rng = np.random.default_rng()
-        self._pending_controls = None
-        self._motion_deadline = None
-
         self._backend = ZFELBackend()
 
         backend_state = self._backend.get(
@@ -266,34 +263,12 @@ class ZFELPVModel(LUMEModel):
         return super().get(names)
 
     def _get(self, names):
-        self._complete_motion_if_ready()
-
         return {name: self._state[self._pv_aliases.get(name, name)] for name in names}
 
-    def _complete_motion_if_ready(self):
-        """Finish simulated motion when its deadline has passed."""
-        if self._motion_deadline is None:
-            return
-
-        if time.monotonic() < self._motion_deadline:
-            return
-
-        self._backend.set(self._pending_controls)
-        self._sync_from_backend(include_controls=True)
-
-        self._state["model_eval_id"] += 1.0
-        self._state["motion_busy"] = 0.0
-
-        self._pending_controls = None
-        self._motion_deadline = None
-
-        print("VA: Simulated motion complete", flush=True)
-
     def _set(self, values: dict[str, Any]) -> None:
-        """Stage K changes and simulate motion before ZFEL evaluation."""
-        self._complete_motion_if_ready()
+        """Update undulator controls and evaluate ZFEL."""
 
-        # Remove refresh commands before processing K changes.
+        # Retain compatibility with existing refresh commands.
         values = {
             name: value
             for name, value in values.items()
@@ -303,19 +278,15 @@ class ZFELPVModel(LUMEModel):
         if not values:
             return
 
-        # Keep the existing KAct/DSKAct processing below unchanged.
-        if self._pending_controls is not None:
-            kact = self._pending_controls["KAct"].copy()
-            dskact = self._pending_controls["DSKAct"].copy()
-        else:
-            kact = np.asarray(
-                [self._state[f"KAct_{cell}"] for cell in HXR_CELLS],
-                dtype=float,
-            )
-            dskact = np.asarray(
-                [self._state[f"DSKAct_{cell}"] for cell in HXR_CELLS],
-                dtype=float,
-            )
+        kact = np.asarray(
+            [self._state[f"KAct_{cell}"] for cell in HXR_CELLS],
+            dtype=float,
+        )
+
+        dskact = np.asarray(
+            [self._state[f"DSKAct_{cell}"] for cell in HXR_CELLS],
+            dtype=float,
+        )
 
         cell_indices = {cell: index for index, cell in enumerate(HXR_CELLS)}
 
@@ -338,28 +309,28 @@ class ZFELPVModel(LUMEModel):
             "DSKAct": dskact,
         }
 
-        if self.simulate_motion:
-            self._pending_controls = controls
+        try:
+            if self.simulate_motion:
+                self._state["motion_busy"] = 1.0
 
-            if self._motion_deadline is None:
                 delay = self.motion_t_avg * self._rng.uniform(
                     1.0 - self.motion_jitter,
                     1.0 + self.motion_jitter,
                 )
-
-                self._motion_deadline = time.monotonic() + delay
-                self._state["motion_busy"] = 1.0
 
                 print(
                     f"VA: Simulated motion time = {delay:.1f} s",
                     flush=True,
                 )
 
-            return
+                time.sleep(delay)
 
-        self._backend.set(controls)
-        self._sync_from_backend(include_controls=True)
-        self._state["model_eval_id"] += 1.0
+            self._backend.set(controls)
+            self._sync_from_backend(include_controls=True)
+            self._state["model_eval_id"] += 1.0
+
+        finally:
+            self._state["motion_busy"] = 0.0
 
     def _sync_from_backend(
         self,
@@ -406,11 +377,8 @@ class ZFELPVModel(LUMEModel):
         self._state["pulse_intensity_std_relative"] = 0.0
 
     def reset(self) -> None:
-        self._pending_controls = None
-        self._motion_deadline = None
         self._state["motion_busy"] = 0.0
         self._backend.reset()
-
         self._sync_from_backend(include_controls=True)
 
 
